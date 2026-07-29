@@ -15,6 +15,7 @@ import 'playlist_detail_page.dart';
 import 'settings_page.dart';
 import 'local_songs_page.dart';
 import '../../controllers/local_music_controller.dart';
+import '../../core/pinyin_utils.dart';
 
 class LibraryPage extends StatefulWidget {
   const LibraryPage({
@@ -65,6 +66,11 @@ class _LibraryPageState extends State<LibraryPage>
         ),
       ),
     );
+  }
+
+  bool _isLandscape(BuildContext ctx) {
+    final size = MediaQuery.sizeOf(ctx);
+    return size.width > size.height;
   }
 
   void _openSettings() {
@@ -167,11 +173,13 @@ class _LibraryPageState extends State<LibraryPage>
                             onPressed: _showCreatePlaylistDialog,
                             icon: const Icon(Icons.add_rounded),
                           ),
-                          IconButton(
-                            tooltip: '设置',
-                            onPressed: _openSettings,
-                            icon: const Icon(Icons.settings_rounded),
-                          ),
+                          // 车机模式顶栏已有设置按钮，隐藏此处重复按钮
+                          if (!(_isLandscape(context) && widget.theme.carModeEnabled))
+                            IconButton(
+                              tooltip: '设置',
+                              onPressed: _openSettings,
+                              icon: const Icon(Icons.settings_rounded),
+                            ),
                         ],
                       ),
                     ),
@@ -638,7 +646,7 @@ class _PlaylistTabViewState extends State<_PlaylistTabView> {
     switch (_sortMode) {
       case _PlaylistSortMode.byName:
         final sorted = List<PlaylistSummary>.of(playlists);
-        sorted.sort((a, b) => a.title.compareTo(b.title));
+        sorted.sort((a, b) => PinyinUtils.comparePinyin(a.title, b.title));
         return sorted;
       case _PlaylistSortMode.bySongCount:
         final sorted = List<PlaylistSummary>.of(playlists);
@@ -1035,13 +1043,14 @@ class _PlaylistGroup extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final size = MediaQuery.sizeOf(context);
     final isWide = size.width >= 720;
+    final isUltraWide = size.width >= 1200;
 
     if (isWide) {
       return GridView.builder(
         shrinkWrap: true,
         physics: const NeverScrollableScrollPhysics(),
-        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-          maxCrossAxisExtent: 340,
+        gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+          maxCrossAxisExtent: isUltraWide ? 280 : 340,
           mainAxisExtent: 72,
           crossAxisSpacing: 12,
           mainAxisSpacing: 12,

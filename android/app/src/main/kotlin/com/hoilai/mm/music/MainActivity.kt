@@ -1,18 +1,25 @@
 package com.hoilai.mm.music
 
+import android.Manifest
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
+import android.media.audiofx.DynamicsProcessing
 import android.view.WindowManager
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -28,6 +35,13 @@ class MainActivity : AudioServiceActivity() {
     private var bassBoostSessionId: Int? = null
     private var equalizer: Equalizer? = null
     private var equalizerSessionId: Int? = null
+    private var dynamicsProcessing: DynamicsProcessing? = null
+    private var dynamicsProcessingSessionId: Int? = null
+    private var pendingPermissionResult: MethodChannel.Result? = null
+
+    companion object {
+        private const val REQUEST_READ_AUDIO = 1001
+    }
 
     private val downloadReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -75,6 +89,15 @@ class MainActivity : AudioServiceActivity() {
                         }
                         result.success(null)
                     }
+                    else -> result.notImplemented()
+                }
+            }
+
+        // 车机检测：isAutomotive 判别车机。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "kgka_music_hl/device")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isAutomotive" -> result.success(isAutomotiveDevice())
                     else -> result.notImplemented()
                 }
             }
@@ -141,6 +164,78 @@ class MainActivity : AudioServiceActivity() {
                         }.onFailure { error ->
                             releaseBassBoost()
                             result.error("bass_boost_failed", error.message, null)
+                        }
+                    }
+                    "configureVolumeNormalization" -> {
+                        val audioSessionId = call.argument<Int>("audioSessionId")
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+
+                        runCatching {
+                            configureVolumeNormalization(audioSessionId, enabled)
+                        }.onSuccess { supported ->
+                            result.success(supported)
+                        }.onFailure { error ->
+                            releaseDynamicsProcessing()
+                            result.error("volume_normalization_failed", error.message, null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "kgka_music_hl/local_music")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "hasPermission" -> {
+                        result.success(hasReadAudioPermission())
+                    }
+                    "requestPermission" -> {
+                        if (hasReadAudioPermission()) {
+                            result.success(true)
+                        } else {
+                            pendingPermissionResult = result
+                            requestAudioPermission()
+                        }
+                    }
+                    "getLocalSongs" -> {
+                        if (!hasReadAudioPermission()) {
+                            result.error("no_permission", "READ_MEDIA_AUDIO permission not granted", null)
+                            return@setMethodCallHandler
+                        }
+                        runCatching {
+                            queryLocalSongs()
+                        }.onSuccess { songs ->
+                            result.success(songs)
+                        }.onFailure { error ->
+                            result.error("query_failed", error.message, null)
+                        }
+                    }
+                    "getAlbumArt" -> {
+                        val albumId = call.argument<Number>("albumId")?.toLong()
+                        if (albumId == null || albumId <= 0) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        runCatching {
+                            getAlbumArtBytes(albumId)
+                        }.onSuccess { bytes ->
+                            result.success(bytes)
+                        }.onFailure { error ->
+                            result.error("album_art_failed", error.message, null)
+                        }
+                    }
+                    "getEmbeddedLyrics" -> {
+                        val filePath = call.argument<String>("filePath")
+                        if (filePath.isNullOrEmpty()) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        runCatching {
+                            getEmbeddedLyrics(filePath)
+                        }.onSuccess { lyrics ->
+                            result.success(lyrics)
+                        }.onFailure { error ->
+                            result.error("lyrics_failed", error.message, null)
                         }
                     }
                     else -> result.notImplemented()
@@ -257,6 +352,120 @@ class MainActivity : AudioServiceActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun readAudioPermission(): String {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+    }
+
+    private fun hasReadAudioPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(this, readAudioPermission()) ==
+                PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestAudioPermission() {
+        ActivityCompat.requestPermissions(
+            this,
+            arrayOf(readAudioPermission()),
+            REQUEST_READ_AUDIO
+        )
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_READ_AUDIO) {
+            val granted = grantResults.isNotEmpty() &&
+                    grantResults[0] == PackageManager.PERMISSION_GRANTED
+            pendingPermissionResult?.success(granted)
+            pendingPermissionResult = null
+        }
+    }
+
+    private fun queryLocalSongs(): List<Map<String, Any?>> {
+        val songs = mutableListOf<Map<String, Any?>>()
+
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        } else {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        }
+
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.DATA,
+            MediaStore.Audio.Media.ALBUM_ID,
+            MediaStore.Audio.Media.IS_MUSIC,
+        )
+
+        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+        val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+
+        var cursor: Cursor? = null
+        try {
+            cursor = contentResolver.query(
+                collection,
+                projection,
+                selection,
+                null,
+                sortOrder
+            )
+
+            cursor?.let {
+                val idColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val titleColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+                val artistColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+                val albumColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+                val durationColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                val dataColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
+                val albumIdColumn = it.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+
+                while (it.moveToNext()) {
+                    val id = it.getLong(idColumn)
+                    val title = it.getString(titleColumn) ?: "未知歌曲"
+                    val artist = it.getString(artistColumn) ?: "未知艺人"
+                    val album = it.getString(albumColumn) ?: ""
+                    val duration = it.getLong(durationColumn)
+                    val filePath = it.getString(dataColumn) ?: ""
+                    val albumId = it.getLong(albumIdColumn)
+
+                    // 构建专辑封面 URI
+                    val albumArtUri = ContentUris.withAppendedId(
+                        Uri.parse("content://media/external/audio/albumart"),
+                        albumId
+                    )
+
+                    if (filePath.isNotEmpty()) {
+                        songs.add(
+                            mapOf(
+                                "id" to filePath,
+                                "title" to title,
+                                "artist" to artist,
+                                "album" to album,
+                                "duration" to duration,
+                                "filePath" to filePath,
+                                "albumArtUri" to albumArtUri.toString(),
+                            )
+                        )
+                    }
+                }
+            }
+        } finally {
+            cursor?.close()
+        }
+
+        return songs
     }
 
     private fun registerLyricsStateReceiver() {
@@ -378,6 +587,89 @@ class MainActivity : AudioServiceActivity() {
         bassBoostSessionId = null
     }
 
+    private fun configureVolumeNormalization(audioSessionId: Int?, enabled: Boolean): Boolean {
+        if (!enabled) {
+            releaseDynamicsProcessing()
+            return true
+        }
+        if (audioSessionId == null || audioSessionId <= 0) {
+            return false
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return false
+        }
+
+        try {
+            val effect = if (dynamicsProcessingSessionId == audioSessionId && dynamicsProcessing != null) {
+                dynamicsProcessing!!
+            } else {
+                releaseDynamicsProcessing()
+
+                val config = DynamicsProcessing.Config.Builder(
+                    DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                    2, // channels
+                    false, // preEq
+                    0,
+                    true, // mbc
+                    1, // 1 band compressor
+                    false, // postEq
+                    0,
+                    true // limiter
+                ).build()
+
+                DynamicsProcessing(0, audioSessionId, config).also {
+                    dynamicsProcessing = it
+                    dynamicsProcessingSessionId = audioSessionId
+                }
+            }
+
+            val mbcBand = DynamicsProcessing.MbcBand(
+                true, // enabled
+                20000.0f, // cutoffFrequency
+                50.0f, // attackTime
+                300.0f, // releaseTime
+                4.0f, // ratio
+                -15.0f, // threshold
+                2.0f, // kneeWidth
+                -60.0f, // noiseGateThreshold
+                1.0f, // expanderRatio
+                2.0f, // preGain
+                0.0f // postGain
+            )
+
+            val limiter = DynamicsProcessing.Limiter(
+                true, // inUse
+                true, // enabled
+                0, // linkGroup
+                1.0f, // attackTime
+                100.0f, // releaseTime
+                10.0f, // ratio
+                -1.0f, // threshold
+                0.0f // postGain
+            )
+
+            for (c in 0 until 2) {
+                effect.setMbcBandByChannelIndex(c, 0, mbcBand)
+                effect.setLimiterByChannelIndex(c, limiter)
+            }
+
+            effect.enabled = true
+            return true
+        } catch (e: Exception) {
+            releaseDynamicsProcessing()
+            return false
+        }
+    }
+
+    private fun releaseDynamicsProcessing() {
+        dynamicsProcessing?.runCatching {
+            enabled = false
+            release()
+        }
+        dynamicsProcessing = null
+        dynamicsProcessingSessionId = null
+    }
+
     private fun enqueueApkDownload(url: String, fileName: String) {
         val request = DownloadManager.Request(Uri.parse(url))
             .setTitle("KA Music 更新包")
@@ -451,6 +743,38 @@ class MainActivity : AudioServiceActivity() {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         startActivity(installIntent)
+    }
+
+    /// 是否为 Android Automotive 车机设备。
+    /// 仅依赖官方 FEATURE_AUTOMOTIVE 标记：国产定制 AOSP 车机通常未声明，
+    /// 会判为 false，需用户在设置→个性化手动开启车机模式。
+    private fun isAutomotiveDevice(): Boolean {
+        return packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)
+    }
+
+    private fun getAlbumArtBytes(albumId: Long): ByteArray? {
+        val uri = ContentUris.withAppendedId(
+            Uri.parse("content://media/external/audio/albumart"),
+            albumId
+        )
+        return try {
+            contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun getEmbeddedLyrics(filePath: String): String? {
+        return try {
+            val retriever = android.media.MediaMetadataRetriever()
+            retriever.setDataSource(filePath)
+            // METADATA_KEY_LYRICS = 26，API 29+ 才有常量名，直接用数字 key 兼容旧版本
+            val lyrics = retriever.extractMetadata(26)
+            retriever.release()
+            lyrics
+        } catch (e: Exception) {
+            null
+        }
     }
 
     override fun onDestroy() {

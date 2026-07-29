@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../config/app_config.dart';
 import '../models/music_models.dart';
@@ -46,13 +48,53 @@ class DownloadService {
   final List<_PendingTask> _queue = [];
 
   /// 持久下载目录。
+  ///
+  /// Android 优先使用系统公共下载目录（/storage/emulated/0/Download/KA Music），
+  /// 需要存储权限；其他平台或获取失败时回退到应用文档目录。
   Future<Directory> downloadDir() async {
+    if (Platform.isAndroid) {
+      try {
+        // Android 11+ 需要 MANAGE_EXTERNAL_STORAGE 权限才能写入公共目录
+        // Android 10 及以下需要 WRITE_EXTERNAL_STORAGE
+        final hasPermission = await _requestStoragePermission();
+        if (hasPermission) {
+          final dir = Directory('/storage/emulated/0/Download/${AppConfig.downloadDirName}');
+          if (!dir.existsSync()) {
+            await dir.create(recursive: true);
+          }
+          return dir;
+        }
+      } catch (e) {
+        debugPrint('[KA Music] Failed to access public Download dir: $e');
+      }
+    }
     final base = await getApplicationDocumentsDirectory();
     final dir = Directory('${base.path}/${AppConfig.downloadDirName}');
     if (!dir.existsSync()) {
       await dir.create(recursive: true);
     }
     return dir;
+  }
+
+  /// 请求存储写入权限。
+  Future<bool> _requestStoragePermission() async {
+    if (Platform.isAndroid) {
+      // Android 11+ (API 30+): 需要 MANAGE_EXTERNAL_STORAGE
+      if (await Permission.manageExternalStorage.isGranted) {
+        return true;
+      }
+      // 先尝试请求普通写入权限（Android 10 及以下）
+      if (await Permission.storage.isGranted) {
+        return true;
+      }
+      // 请求 manageExternalStorage（Android 11+）
+      final status = await Permission.manageExternalStorage.request();
+      if (status.isGranted) return true;
+      // 回退请求普通存储权限
+      final storageStatus = await Permission.storage.request();
+      return storageStatus.isGranted;
+    }
+    return true;
   }
 
   /// 临时播放缓存目录。
@@ -65,11 +107,26 @@ class DownloadService {
     return dir;
   }
 
-  /// 文件命名：{hash}_{quality.apiValue}.{ext}
+  /// 文件命名：{歌手}-{歌曲名}.{ext}
   String fileNameFor(Song song, AudioQuality quality) {
     final ext = quality == AudioQuality.lossless ? 'flac' : 'mp3';
-    final safeHash = song.hash.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
-    return '${safeHash}_${quality.apiValue}.$ext';
+    final safeArtist = _sanitizeFileName(song.artist);
+    final safeTitle = _sanitizeFileName(song.title);
+    final name = (safeArtist.isNotEmpty && safeTitle.isNotEmpty)
+        ? '$safeArtist-$safeTitle'
+        : song.hash.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+    return '$name.$ext';
+  }
+
+  /// 移除文件名中不合法的字符。
+  String _sanitizeFileName(String name) {
+    // 替换文件系统不允许的字符：\ / : * ? " < > |
+    return name
+        .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
+        .replaceAll(RegExp(r'_+'), '_')
+        .replaceFirst(RegExp(r'^_+'), '')
+        .replaceFirst(RegExp(r'_+$'), '')
+        .trim();
   }
 
   /// 缓存 key：{hash}_{quality.apiValue}
@@ -272,12 +329,13 @@ class DownloadService {
     }
   }
 
-  /// LRU 清理播放缓存至 [AppConfig.playCacheMaxBytes] 以下。
+  /// LRU 清理播放缓存至 [maxBytes]（默认 [AppConfig.playCacheMaxBytes]）以下。
   ///
   /// [entries] 为当前缓存索引（按 cachedAt 升序排列）。
   /// [excludePaths] 中的文件跳过清理（如正在播放的文件）。
   Future<void> prunePlayCache(
     List<({String cacheKey, String filePath, DateTime cachedAt})> entries, {
+    int? maxBytes,
     Set<String> excludePaths = const {},
   }) async {
     int totalSize = 0;
@@ -288,14 +346,16 @@ class DownloadService {
       totalSize += size;
     }
 
-    if (totalSize <= AppConfig.playCacheMaxBytes) return;
+    final limit = maxBytes ?? AppConfig.playCacheMaxBytes;
+    if (limit < 0) return; // 小于 0 代表无限制
+    if (totalSize <= limit) return;
 
     // 按 cachedAt 升序删除最旧条目
     final sorted = List.of(entries)
       ..sort((a, b) => a.cachedAt.compareTo(b.cachedAt));
 
     for (final entry in sorted) {
-      if (totalSize <= AppConfig.playCacheMaxBytes) break;
+      if (totalSize <= limit) break;
       if (excludePaths.contains(entry.filePath)) continue;
       final size = fileSizes[entry.filePath] ?? 0;
       await deleteFile(entry.filePath);

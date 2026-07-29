@@ -1,7 +1,7 @@
 name: kgka_music_hl
 description: "the best music application"
 publish_to: 'none'
-version: 2.2.0
+version: 2.5.0
 
 environment:
   sdk: ^3.11.5
@@ -13,12 +13,16 @@ dependencies:
   audio_session: ^0.1.25
   http: ^1.5.0
   just_audio: ^0.10.4
+  just_audio_windows: ^0.2.3
   shared_preferences: ^2.5.3
   url_launcher: ^6.3.2
   dio: ^5.7.0
   path_provider: ^2.1.5
   image_picker: ^1.1.2
   file_picker: ^11.0.2
+  flutter_lyric: ^3.0.7
+  permission_handler: ^11.4.0
+  lpinyin: ^2.0.3
 
 dev_dependencies:
   flutter_test:

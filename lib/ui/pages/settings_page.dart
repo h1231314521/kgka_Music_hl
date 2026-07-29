@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:file_picker/file_picker.dart';
 
 import '../../config/app_config.dart';
 import '../../controllers/auth_controller.dart';
@@ -29,7 +28,7 @@ class SettingsPage extends StatelessWidget {
     required this.auth,
     required this.player,
     required this.theme,
-    required this.localMusic,
+    this.localMusic,
     this.cache,
     this.downloads,
   });
@@ -38,7 +37,7 @@ class SettingsPage extends StatelessWidget {
   final AuthController auth;
   final PlayerController player;
   final ThemeController theme;
-  final LocalMusicController localMusic;
+  final LocalMusicController? localMusic;
   final CacheService? cache;
   final DownloadController? downloads;
 
@@ -59,7 +58,12 @@ class SettingsPage extends StatelessWidget {
       child: Scaffold(
         appBar: AppBar(title: const Text('设置')),
         body: AnimatedBuilder(
-          animation: Listenable.merge([auth, player, localMusic, theme]),
+          animation: Listenable.merge([
+            auth,
+            player,
+            ?localMusic,
+            theme,
+          ]),
           builder: (context, _) {
             return AdaptiveContentPadding(
               child: ListView(
@@ -112,6 +116,33 @@ class SettingsPage extends StatelessWidget {
                       subtitle: '播放失败时自动降级音质重试',
                       value: player.smartQualityEnabled,
                       onChanged: player.setSmartQualityEnabled,
+                    ),
+                    _SettingsDivider(),
+                    _SettingsSwitchTile(
+                      icon: Icons.power_settings_new_rounded,
+                      iconColor: colorScheme.primary,
+                      title: '开机自启播放',
+                      subtitle: '打开应用时自动加载并播放推荐歌单',
+                      value: player.autoPlayOnStartupEnabled,
+                      onChanged: player.setAutoPlayOnStartupEnabled,
+                    ),
+                    _SettingsDivider(),
+                    _SettingsSwitchTile(
+                      icon: Icons.bluetooth_audio_rounded,
+                      iconColor: colorScheme.primary,
+                      title: '连接新音频设备自动播放',
+                      subtitle: '连接蓝牙或耳机时自动恢复播放',
+                      value: player.autoPlayOnDeviceConnected,
+                      onChanged: player.setAutoPlayOnDeviceConnected,
+                    ),
+                    _SettingsDivider(),
+                    _SettingsSwitchTile(
+                      icon: Icons.volume_up_rounded,
+                      iconColor: colorScheme.primary,
+                      title: '音量均衡',
+                      subtitle: '降低各首歌曲音量差异，自动控制音量',
+                      value: player.volumeNormalizationEnabled,
+                      onChanged: player.setVolumeNormalizationEnabled,
                     ),
                     _SettingsDivider(),
                     _SettingsTile(
@@ -207,21 +238,6 @@ class SettingsPage extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 24),
-                // Local Music section
-                _SectionHeader(title: '本地'),
-                const SizedBox(height: 8),
-                _SettingsCard(
-                  children: [
-                    _SettingsTile(
-                      icon: Icons.computer_rounded,
-                      iconColor: colorScheme.primary,
-                      title: '本地音乐目录',
-                      subtitle: localMusic.localMusicDir ?? '未设置',
-                      onTap: () => _selectOrClearDir(context, localMusic),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 24),
                 // Network section
                 _SectionHeader(title: '网络'),
                 const SizedBox(height: 8),
@@ -282,6 +298,15 @@ class SettingsPage extends StatelessWidget {
                       onChanged: (value) {
                         theme.setLandscapeEnabled(value, AdaptiveLayout.isTablet(context));
                       },
+                    ),
+                    _SettingsDivider(),
+                    _SettingsSwitchTile(
+                      icon: Icons.directions_car_rounded,
+                      iconColor: colorScheme.primary,
+                      title: '车机模式',
+                      subtitle: '横屏时使用左侧播放面板布局并放大文字',
+                      value: theme.carModeEnabled,
+                      onChanged: (value) => theme.setCarModeEnabled(value),
                     ),
                   ],
                 ),
@@ -423,73 +448,6 @@ class SettingsPage extends StatelessWidget {
           ? '已切换到 ${AppConfig.customBaseUrl}，重启后生效'
           : '已恢复默认 API 地址，重启后生效',
     );
-  }
-
-  Future<void> _selectOrClearDir(BuildContext context, LocalMusicController localMusic) async {
-    final dir = localMusic.localMusicDir;
-    if (dir == null || dir.isEmpty) {
-      await _pickLocalMusicDir(context, localMusic);
-      return;
-    }
-
-    final option = await showModalBottomSheet<int>(
-      context: context,
-      showDragHandle: true,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (context) {
-        final colorScheme = Theme.of(context).colorScheme;
-        return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                child: Text(
-                  '当前目录: $dir',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                ),
-              ),
-              const Divider(),
-              ListTile(
-                leading: const Icon(Icons.folder_open_rounded),
-                title: const Text('选择新目录'),
-                onTap: () => Navigator.of(context).pop(1),
-              ),
-              ListTile(
-                leading: Icon(Icons.delete_outline_rounded, color: colorScheme.error),
-                title: Text('清除目录', style: TextStyle(color: colorScheme.error)),
-                onTap: () => Navigator.of(context).pop(2),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-
-    if (!context.mounted) return;
-    if (option == 1) {
-      await _pickLocalMusicDir(context, localMusic);
-    } else if (option == 2) {
-      await localMusic.setLocalMusicDir(null);
-      Toast.success('已清除本地目录');
-    }
-  }
-
-  Future<void> _pickLocalMusicDir(BuildContext context, LocalMusicController localMusic) async {
-    try {
-      final path = await FilePicker.getDirectoryPath();
-      if (path == null) return;
-      await localMusic.setLocalMusicDir(path);
-      Toast.success('设置成功并开始扫描');
-    } catch (e) {
-      debugPrint('Error picking folder: $e');
-      Toast.error('选择文件夹失败：$e');
-    }
   }
 
   Future<void> _confirmLogout(BuildContext context) async {
@@ -769,6 +727,75 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
     return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
 
+  String _formatLimit(int? bytes) {
+    if (bytes == null) return '300 MB';
+    if (bytes < 0) return '无限制';
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).round()} MB';
+    }
+    return '${(bytes / (1024 * 1024 * 1024)).round()} GB';
+  }
+
+  Future<void> _selectCacheLimit(BuildContext context) async {
+    final downloads = widget.downloads;
+    if (downloads == null) return;
+
+    final currentLimit = downloads.playCacheLimit;
+    final options = [
+      (label: '100 MB', value: 100 * 1024 * 1024),
+      (label: '300 MB', value: 300 * 1024 * 1024),
+      (label: '500 MB', value: 500 * 1024 * 1024),
+      (label: '1 GB', value: 1024 * 1024 * 1024),
+      (label: '2 GB', value: 2 * 1024 * 1024 * 1024),
+      (label: '5 GB', value: 5 * 1024 * 1024 * 1024),
+      (label: '无限制', value: -1),
+    ];
+
+    final selected = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('设置播放缓存上限'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: options.map((opt) {
+                return RadioListTile<int>(
+                  title: Text(opt.label),
+                  value: opt.value,
+                  groupValue: currentLimit,
+                  onChanged: (val) {
+                    Navigator.of(dialogContext).pop(val);
+                  },
+                );
+              }).toList(),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('取消'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (selected != null && mounted) {
+      setState(() => _clearing = true);
+      try {
+        await downloads.setPlayCacheLimit(selected);
+        await _loadSizes();
+        Toast.success('已修改缓存上限');
+      } catch (_) {
+        Toast.error('修改失败');
+      }
+      if (mounted) {
+        setState(() => _clearing = false);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return SafeArea(
@@ -845,6 +872,43 @@ class _CacheManagementSheetState extends State<_CacheManagementSheet> {
                       }
                     }
                   : null,
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surfaceContainer,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.rule_rounded, size: 22, color: Theme.of(context).colorScheme.primary),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '播放缓存上限',
+                          style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        Text(
+                          _formatLimit(widget.downloads?.playCacheLimit),
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => _selectCacheLimit(context),
+                    child: const Text('修改'),
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: 20),
             if (_clearing) const Center(child: CircularProgressIndicator()),
